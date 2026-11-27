@@ -2,11 +2,12 @@ $ErrorActionPreference = "Stop"
 
 $projectRoot = Split-Path -Parent $PSScriptRoot
 $watchdog = Join-Path $PSScriptRoot "background_services.ps1"
+$launcher = Join-Path $PSScriptRoot "background_services.vbs"
 $taskName = "INGPCE Dashboard and Cloudflare Tunnel"
 $account = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
-$powershell = (Get-Process -Id $PID).Path
+$wscript = Join-Path $env:SystemRoot "System32\wscript.exe"
 
-if (-not (Test-Path (Join-Path $projectRoot ".venv\Scripts\python.exe"))) {
+if (-not (Test-Path (Join-Path $projectRoot ".venv\Scripts\pythonw.exe"))) {
     throw "Project venv is missing. Create it and install requirements before setting up the background task."
 }
 if (-not (Test-Path (Join-Path $projectRoot ".env"))) {
@@ -15,12 +16,21 @@ if (-not (Test-Path (Join-Path $projectRoot ".env"))) {
 if (-not (Test-Path $watchdog)) {
     throw "Background watchdog script not found: $watchdog"
 }
+if (-not (Test-Path $launcher)) {
+    throw "Background launcher script not found: $launcher"
+}
 
 $action = New-ScheduledTaskAction `
-    -Execute $powershell `
-    -Argument "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$watchdog`"" `
+    -Execute $wscript `
+    -Argument "//B //NoLogo `"$launcher`"" `
     -WorkingDirectory $projectRoot
-$trigger = New-ScheduledTaskTrigger -AtLogOn -User $account
+$logonTrigger = New-ScheduledTaskTrigger -AtLogOn -User $account
+$recoveryTrigger = New-ScheduledTaskTrigger `
+    -Once `
+    -At (Get-Date).AddMinutes(1) `
+    -RepetitionInterval (New-TimeSpan -Minutes 1) `
+    -RepetitionDuration (New-TimeSpan -Days 3650)
+$trigger = @($logonTrigger, $recoveryTrigger)
 $principal = New-ScheduledTaskPrincipal -UserId $account -LogonType Interactive -RunLevel Limited
 $settings = New-ScheduledTaskSettingsSet `
     -MultipleInstances IgnoreNew `
@@ -30,6 +40,21 @@ $settings = New-ScheduledTaskSettingsSet `
     -StartWhenAvailable `
     -AllowStartIfOnBatteries `
     -DontStopIfGoingOnBatteries
+
+$existingTask = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
+if ($existingTask -and $existingTask.State -in @("Running", "Stopping")) {
+    Stop-ScheduledTask -TaskName $taskName
+    $stopDeadline = (Get-Date).AddSeconds(30)
+    do {
+        Start-Sleep -Seconds 1
+        $existingTask = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
+    } while ($existingTask -and
+        $existingTask.State -in @("Running", "Stopping") -and
+        (Get-Date) -lt $stopDeadline)
+    if ($existingTask -and $existingTask.State -in @("Running", "Stopping")) {
+        throw "The existing background task did not stop within 30 seconds."
+    }
+}
 
 Register-ScheduledTask `
     -TaskName $taskName `

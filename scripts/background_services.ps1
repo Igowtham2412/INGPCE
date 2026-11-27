@@ -1,7 +1,7 @@
 $ErrorActionPreference = "Stop"
 
 $projectRoot = Split-Path -Parent $PSScriptRoot
-$python = Join-Path $projectRoot ".venv\Scripts\python.exe"
+$python = Join-Path $projectRoot ".venv\Scripts\pythonw.exe"
 $cloudflared = "C:\Program Files (x86)\cloudflared\cloudflared.exe"
 if (-not (Test-Path $cloudflared)) {
     $resolvedCloudflared = Get-Command "cloudflared.exe" -ErrorAction SilentlyContinue
@@ -129,7 +129,7 @@ function Write-TunnelStatus {
 
 function Test-ConfiguredDashboardRunning {
     $pythonProcesses = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
-        Where-Object { $_.Name -match '^python(?:3\.\d+)?\.exe$' }
+        Where-Object { $_.Name -match '^python(?:w(?:3\.\d+)?|3\.\d+w?)?\.exe$' }
     foreach ($process in $pythonProcesses) {
         if ($process.CommandLine -match '(?:-m\s+app\.main|uvicorn\s+app\.main:app)') {
             return $true
@@ -141,7 +141,7 @@ function Test-ConfiguredDashboardRunning {
 function Start-Dashboard {
     $script:dashboardRetryAfter = (Get-Date).AddSeconds(60)
     if (-not (Test-Path $python)) {
-        Write-WatchdogLog "Cannot start dashboard: project venv Python is missing at $python"
+        Write-WatchdogLog "Cannot start dashboard: project venv pythonw.exe is missing at $python"
         return
     }
     $stamp = Get-Date -Format "yyyyMMdd-HHmmss"

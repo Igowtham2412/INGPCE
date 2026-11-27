@@ -96,6 +96,18 @@ deployment workflow, then start the application:
 The dashboard defaults to `http://127.0.0.1:8080`. Check service readiness at
 `http://127.0.0.1:8080/api/health`.
 
+To keep it running in the background on Windows, install the logon task from
+PowerShell:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\install_background_task.ps1
+```
+
+The task starts the watchdog through a windowless launcher, launches the app
+without a console window, and retries the watchdog every minute for up to ten
+years if it exits. It runs only while this Windows account is signed in. Re-run
+the installer after updating it to replace the registered task action.
+
 ### Authentication for administration
 
 The Settings tab and all Git controls require an authenticated `admin` account.

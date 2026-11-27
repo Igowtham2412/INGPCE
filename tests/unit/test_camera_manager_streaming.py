@@ -1,18 +1,18 @@
+import asyncio
 import os
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import cv2
 import numpy as np
 
-from app import config
 from app.cameras.camera_manager import (
-    convert_speed_clip_to_webm,
+    CameraManager,
     _encode_annotated_frame,
-    _encode_live_frame,
     _group_violation_people,
     _save_speed_snapshot,
+    convert_speed_clip_to_webm,
 )
 
 
@@ -60,28 +60,80 @@ class CameraManagerStreamingTests(unittest.TestCase):
         resize.assert_called_once_with(frame)
         self.assertIs(draw.call_args.args[0], annotated)
 
+    @patch("app.cameras.camera_manager._draw_annotations")
     @patch("app.cameras.camera_manager.cv2.imencode")
     @patch("app.cameras.camera_manager._resize_to_tile")
-    @patch("app.cameras.camera_manager._draw_annotations")
-    def test_live_feed_encodes_the_clean_frame_without_annotations(
-        self, draw, resize, imencode,
+    def test_live_feed_annotations_include_latest_ppe_tracking_status(
+        self, resize, imencode, draw,
     ):
         frame = np.zeros((2, 2, 3), dtype=np.uint8)
-        clean_tile = np.ones((2, 2, 3), dtype=np.uint8)
-        resize.return_value = clean_tile
+        annotated = np.ones((2, 2, 3), dtype=np.uint8)
+        status = type("Status", (), {"track_id": 7})()
+        speed_readings = [object()]
+        speed_settings = {"enabled": True}
+        resize.return_value = annotated
+        draw.return_value = annotated
         imencode.return_value = (True, np.array([4, 5, 6], dtype=np.uint8))
 
-        result = _encode_live_frame(frame)
+        result = _encode_annotated_frame(
+            frame, [status], "CAM01 (North)", speed_readings, speed_settings,
+        )
 
         self.assertEqual(result, b"\x04\x05\x06")
         resize.assert_called_once_with(frame)
+        self.assertEqual(draw.call_args.args[1], [status])
+        self.assertEqual(draw.call_args.args[2], "CAM01 (North)")
+        self.assertEqual(draw.call_args.kwargs["speed_readings"], speed_readings)
+        self.assertEqual(draw.call_args.kwargs["speed_settings"], speed_settings)
         self.assertEqual(imencode.call_args.args[0], ".jpg")
-        self.assertIs(imencode.call_args.args[1], clean_tile)
-        self.assertEqual(
-            imencode.call_args.args[2],
-            [cv2.IMWRITE_JPEG_QUALITY, config.JPEG_QUALITY],
-        )
-        draw.assert_not_called()
+        self.assertIs(imencode.call_args.args[1], annotated)
+
+    def test_display_worker_encodes_each_frame_with_latest_camera_statuses(self):
+        async def run_test():
+            frame = np.zeros((2, 2, 3), dtype=np.uint8)
+            status = object()
+
+            class Stream:
+                reads = 0
+
+                def read_with_sequence(self):
+                    self.reads += 1
+                    if self.reads == 1:
+                        return frame, 1
+                    raise asyncio.CancelledError
+
+            manager = CameraManager(lambda: None, None)
+            manager._latest_statuses["CAM01"] = [status]
+            manager._latest_speed_readings["CAM01"] = ["speed"]
+            manager._latest_speed_settings["CAM01"] = {"enabled": True}
+            camera = {
+                "camera_id": "CAM01",
+                "name": "North Gate",
+                "area_group_name": "North",
+            }
+            encoder = AsyncMock(return_value=b"annotated-jpeg")
+            broadcaster = AsyncMock()
+
+            with (
+                patch("app.cameras.camera_manager.asyncio.to_thread", encoder),
+                patch("app.cameras.camera_manager.hub.has_video_subscribers", return_value=True),
+                patch("app.cameras.camera_manager.hub.broadcast_frame", broadcaster),
+                patch("app.cameras.camera_manager.config.CAMERA_STATUS_UPDATE_INTERVAL", 3600),
+                self.assertRaises(asyncio.CancelledError),
+            ):
+                await manager._display_worker(camera, Stream())
+
+            encoder.assert_awaited_once_with(
+                _encode_annotated_frame,
+                frame,
+                [status],
+                "North Gate (North)",
+                ["speed"],
+                {"enabled": True},
+            )
+            broadcaster.assert_awaited_once_with("CAM01", b"annotated-jpeg")
+
+        asyncio.run(run_test())
 
     @patch("app.cameras.camera_manager.cv2.imencode", return_value=(False, None))
     @patch("app.cameras.camera_manager._resize_to_tile")
